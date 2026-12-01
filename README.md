@@ -315,7 +315,7 @@ CRED=<credential-id>   # guild credentials list --owner linux-foundation
 
 guild credentials policy create "$CRED" \
   --decision ALLOW \
-  --operations pulls_get,pulls_list_files,pulls_list_commits,pulls_list_reviews,pulls_list_review_comments,pulls_create_review,issues_list_comments,issues_create_comment,issues_update_comment,issues_create_reaction,repos_compare_commits,repos_get_content,git_get_tree,users_get_by_username,repos_get_branch,repos_get_branch_rules,checks_list_for_ref,repos_get_combined_status,search_issues,issues_add_labels,issues_remove_label \
+  --operations pulls_get,pulls_list_files,pulls_list_commits,pulls_list_reviews,pulls_list_review_comments,issues_list_comments,issues_create_comment,issues_update_comment,issues_create_reaction,repos_compare_commits,repos_get_content,git_get_tree,users_get_by_username,repos_get_branch,repos_get_branch_rules,checks_list_for_ref,repos_get_combined_status,search_issues,issues_add_labels,issues_remove_label \
   --workspaces <workspace-uuid> \
   --agents <agent-uuid>
 
@@ -357,8 +357,9 @@ path broke Guild's operation generation (1.0.6), so 1.0.7 keeps the
 
 `--workspaces` takes a UUID or `<owner>~<name>`, not a bare workspace name.
 The controller has its own three `ALLOW` policies on the same credential;
-`controller/README.md` lists their operations. The credential carries eight
-policies in all: five for this agent and three for the controller.
+`controller/README.md` lists their operations. Create an additional
+`ALLOW` policy scoped to the operations agent and workspace for the eight
+operations listed under Publishing in `controller/README.md`.
 
 If the credential is deleted and reconnected, its policies are gone and this
 step must be repeated for the new credential ID. A session that cannot
@@ -372,7 +373,8 @@ on (workspace Credentials page), so agents there cannot use the
 organization's shared credentials. The org-owned `lfx-one-github`
 credential reaches the agents only through a grant: on that page, under
 **Bind a credential to an agent in this workspace**, choose **Grant** for
-`lfx-review-agent` and for `lfx-review-controller`, and grant
+each of `lfx-review-agent`, `lfx-review-controller` and
+`lfx-review-operations`, and grant
 `linux-foundation~lfx-one-github` under **Granted to this agent**. Do not use
 **Dedicated to this agent**: it creates a new credential without the
 policies above.
@@ -397,9 +399,9 @@ change the token on an existing credential, so a replacement is:
 2. Connect the new token with `guild integration connect
    linux-foundation~lfx-one-github --owner linux-foundation`. Leave out
    `--token` so the token is read from a hidden prompt.
-3. Recreate the eight policies on the new credential ID, then delete its
+3. Recreate the agent-scoped policies on the new credential ID, then delete its
    allow-all policy.
-4. Grant the new credential to both agents (Agent grants above).
+4. Grant the new credential to all three agents (Agent grants above).
 5. Check that the next session reads GitHub.
 
 ## Reviewer identity
@@ -409,8 +411,9 @@ account, shown as "LFX One [bot]"). Guild's shared `guildai~github`
 integration connects as the Guild GitHub App instead, so this agent uses a
 custom integration, `linux-foundation~lfx-one-github`.
 
-- The integration wraps 23 GitHub REST operations: the 21 in `guild.yaml`,
-  and two that only the controller uses (see `controller/README.md`):
+- The integration wraps 23 GitHub REST operations: the 20 in `guild.yaml`,
+  `pulls_create_review` for the operations agent, and two controller-only
+  operations (see `controller/README.md`):
   `pulls_update_review` for escaped marker repair, and `issues_list_events`
   (from 1.0.9) to find when a pull request was marked ready for review.
   The OpenAPI spec is

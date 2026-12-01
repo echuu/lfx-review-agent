@@ -196,3 +196,7 @@ pushes. The engineering-metrics collector reads them; see
 | `scripts/test-sweep-trigger.py` | Offline test for `sweep-trigger.sh`. |
 | `specs/` | Design records for the sweep (001), context limits (002), the documentation check (003) and finding metadata (004). |
 | `.github/workflows/` | Agent version check and license header check. |
+
+The Native reviewer calls the review operations agent to claim a review,
+check current GitHub state, submit its findings and update its notice.
+The reviewer writes the recap after GitHub accepts its formal review.
