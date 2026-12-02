@@ -4,7 +4,7 @@
 import { agent, guildServiceTool, type Task } from "@guildai/agents-sdk";
 import { endpoints, LfxOneGithubTools as github } from "@guildai-services/linux-foundation~lfx-one-github";
 import { z } from "zod";
-import { commentClass, markerText } from "./preflight.js";
+import { commentClass, markerText, overSizeLimit } from "./preflight.js";
 import { commentMetadata, prMetadata, reviewMetadata } from "./metadata.js";
 
 const inline = z.object({ path: z.string(), body: z.string() }).passthrough();
@@ -13,12 +13,13 @@ const review = z.object({
   body: z.string(), commit_id: z.string(), comments: z.array(inline).optional(),
 });
 const number = z.number().int().positive();
+const timestamp = z.string().datetime();
 const inputSchema = z.object({
   action: z.enum(["claim", "check", "submit", "correct", "revoke", "finish"]).describe(
-    "For check, submit, correct and finish include review_number, started, winning comment_id and the Step 2 review_count.",
+    "For check, submit, correct and finish include review_number, started, the winning comment_id.",
   ),
   repo: z.string().regex(/^[a-zA-Z0-9._-]+$/), pull_number: number,
-  review_number: number.optional(), started: z.string().datetime().optional(),
+  review_number: number.optional(), started: timestamp.optional(),
   notice: z.string().optional(), comment_id: number.optional(),
   review_count: z.number().int().nonnegative().optional(),
   corrects_id: number.optional(), checked: z.string().optional(), review: review.optional(), recap: z.string().optional(),
@@ -28,6 +29,8 @@ function endpoint<I,O>(name: string, inputSchema: z.ZodType<I>, outputSchema: z.
     description: endpoints[name].description, inputSchema, outputSchema,
     endpoint: { ...endpoints[name], parameterSchema: inputSchema, responseSchema: outputSchema } });
 }
+const summary = "\n\n---\n\n<!-- lfx-review-agent:summary -->";
+const tooLargeMarker = "<!-- lfx-review-agent:too-large -->";
 const create = "lfx_one_github_pulls_create_review";
 const tools = {
   lfx_one_github_pulls_get: endpoint("lfx_one_github_pulls_get", github.lfx_one_github_pulls_get.inputSchema, prMetadata),
@@ -35,7 +38,7 @@ const tools = {
   lfx_one_github_pulls_list_reviews: endpoint("lfx_one_github_pulls_list_reviews", github.lfx_one_github_pulls_list_reviews.inputSchema, reviewMetadata.array()),
   lfx_one_github_issues_create_comment: endpoint("lfx_one_github_issues_create_comment", github.lfx_one_github_issues_create_comment.inputSchema, commentMetadata.partial()),
   lfx_one_github_issues_update_comment: endpoint("lfx_one_github_issues_update_comment", github.lfx_one_github_issues_update_comment.inputSchema, commentMetadata.partial()),
-  lfx_one_github_pulls_create_review: endpoint(create, review.extend({ owner: z.string(), repo: z.string(), pull_number: number }), reviewMetadata),
+  lfx_one_github_pulls_create_review: endpoint(create, review.extend({ owner: z.string(), repo: z.string(), pull_number: number }), reviewMetadata.partial()),
   lfx_one_github_issues_add_labels: github.lfx_one_github_issues_add_labels, lfx_one_github_issues_remove_label: github.lfx_one_github_issues_remove_label,
 };
 type OpsTask = Task<typeof tools>;
@@ -47,6 +50,65 @@ async function readComments(task: OpsTask, issue: {owner: string; repo: string; 
     if (batch.length < 100) return rows;
   }
 }
+
+function sessionStart(body: string | undefined, prefix: string): string | undefined {
+  const line = (body ?? "").split("\n", 1)[0].replaceAll("&lt;", "<").replaceAll("&gt;", ">");
+  if (!line.startsWith(prefix) || !line.endsWith(" -->")) return;
+  const start = line.slice(prefix.length, -4);
+  if (timestamp.safeParse(start).success) return start;
+}
+
+function validateNotice(body: string, marker: string) {
+  if (markerText(body).slice(marker.length).includes("lfx-review-agent:") || commentClass({body}) !== "start" ||
+      !markerText(body + summary).endsWith(summary))
+    throw Error("Unexpected workflow state in the start notice");
+}
+
+function reviewOnlyRepo(owner: string, repo: string, list: string | undefined): boolean {
+  const entries = (list ?? "").trim().toLowerCase();
+  if (!entries || entries === "none") return false;
+  const fullName = (owner + "/" + repo).toLowerCase();
+  return entries.split(",").some(entry => {
+    const name = entry.trim();
+    return (name.includes("/") ? name : "linuxfoundation/" + name) === fullName;
+  });
+}
+
+type ReviewRow = z.infer<typeof reviewMetadata>;
+type Target = {owner: string; repo: string; pull_number: number};
+
+async function reviewState(task: OpsTask, pr: Target, login: string, marker: string, started: number, correcting?: number) {
+  let original: ReviewRow | undefined, submitted: ReviewRow | undefined, live: ReviewRow | undefined;
+  let excluded = false, sizeReview: ReviewRow | undefined;
+  for (let page = 1;; page++) {
+    const batch = await task.tools.lfx_one_github_pulls_list_reviews({ ...pr, page, per_page: 100 });
+    batch.forEach(row => {
+      if (row.user?.login !== login) return;
+      const body = markerText(row.body);
+      if (body.split("\n")[0].includes(marker)) {
+        original ??= row;
+        submitted = row;
+      }
+      if (Date.parse(row.submitted_at ?? "") >= started) {
+        if (body.includes("<!-- lfx-review-agent:excluded ")) excluded = true;
+        if (body.includes(tooLargeMarker) && row.id !== correcting) sizeReview = row;
+      }
+      if (["APPROVED", "CHANGES_REQUESTED"].includes(row.state) &&
+          /<!-- lfx-review-agent:(review -->|excluded\b|too-large -->)/.test(body) &&
+          (!live || (row.submitted_at ?? "") > (live.submitted_at ?? "") ||
+            (row.submitted_at === live.submitted_at && row.id > live.id))) live = row;
+    });
+    if (batch.length < 100) return {original, submitted, live:live?.state ?? null, excluded, sizeReview};
+  }
+}
+
+function reviewResult(status: string, row: ReviewRow, event?: z.infer<typeof review>["event"]) {
+  const expected = event && {COMMENT:"COMMENTED", APPROVE:"APPROVED", REQUEST_CHANGES:"CHANGES_REQUESTED"}[event];
+  return {status, verified:expected ? row.state === expected : undefined,
+    review:{id:row.id, state:row.state, commit_id:row.commit_id, html_url:row.html_url,
+      body:row.state === "COMMENTED" && row.state !== expected ? row.body : undefined}};
+}
+
 async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
   const login = task.env.REVIEWER_LOGIN;
   if (!login) throw Error("REVIEWER_LOGIN is required");
@@ -69,17 +131,21 @@ async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
   const marker = prefix + input.started + " -->";
   if (action === "claim") {
     if (input.notice?.split("\n")[0] !== marker) throw Error("Incorrect start notice marker");
+    validateNotice(input.notice, marker);
     const posted = await task.tools.lfx_one_github_issues_create_comment({ ...issue, body: input.notice });
-    if (posted.user?.login !== login) throw Error("Unexpected start notice author");
-    let rows;
-    try { rows = await readComments(task, issue); } catch (error) {
+    if (posted.user?.login !== login) throw Error(`Unexpected start notice author: got ${posted.user?.login ?? "(missing)"}, expected ${login}`);
+    let matching, same, id;
+    try {
+      const rows = await readComments(task, issue);
+      matching = rows.filter(c => c.user?.login === login && sessionStart(c.body, prefix) !== undefined);
+      same = matching.filter(c => sessionStart(c.body, prefix) === input.started);
+      id = posted.id ?? (same.length === 1 ? same[0].id : undefined);
+      if (!id) throw Error("Cannot identify the posted start notice");
+    } catch (error) {
+      const message = String(error);
       try { await task.tools.lfx_one_github_issues_add_labels({ ...issue, labels: [label] }); } catch { throw Error("Ownership check and pending label both failed"); }
-      throw error;
+      throw Error(message);
     }
-    const matching = rows.filter(c => c.user?.login === login && markerText(c.body).includes(prefix));
-    const same = matching.filter(c => markerText(c.body).split("\n")[0] === marker);
-    const id = posted.id ?? (same.length === 1 ? same[0].id : undefined);
-    if (!id) throw Error("Cannot identify the posted start notice");
     if (matching.some(c => c.id < id)) {
       await task.tools.lfx_one_github_issues_update_comment({ ...target, comment_id: id, body: `<!-- lfx-review-agent:superseded review=${input.review_number} -->\nA concurrent review is already running.` });
       return { status: "superseded" };
@@ -87,28 +153,32 @@ async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
     try { await task.tools.lfx_one_github_issues_add_labels({ ...issue, labels: [label] }); } catch { warnings.push("Pending label could not be added"); }
     return { status: "owner", next: "Run Step 4 before checking submission. List the rule-file locations at base_sha, read applicable rules, reconcile review comments, and check changed user-facing behavior for a documentation reminder.", comment_id: id, url: posted.html_url ?? same.find(c => c.id === id)?.html_url, warnings };
   }
-  if (input.review_count === undefined) throw Error("Provide the Step 2 review count");
   const rows = await readComments(task, issue);
   const own = rows.filter(c => c.user?.login === login);
-  const starts = own.filter(c => markerText(c.body).includes(prefix)).sort((a,b) => a.id-b.id);
+  const starts = own.filter(c => sessionStart(c.body, prefix) !== undefined).sort((a,b) => a.id-b.id);
   const notice = starts[0];
-  if (!notice || notice.id !== input.comment_id || markerText(notice.body).split("\n")[0] !== marker)
+  if (!notice || notice.id !== input.comment_id || sessionStart(notice.body, prefix) !== input.started)
     throw Error("This run does not own the review notice");
-  const tail: z.infer<typeof reviewMetadata>[] = [];
-  for (let page = Math.floor(input.review_count / 10) + 1;; page++) {
-    const batch = await task.tools.lfx_one_github_pulls_list_reviews({ ...pr, page, per_page: 10 });
-    tail.push(...batch);
-    if (batch.length < 10) break;
-  }
-  const mine = tail.filter(r => r.user?.login === login);
   const reviewMarker = `<!-- lfx-review-agent:review-of review=${input.review_number} -->`;
-  const matching = mine.filter(r => markerText(r.body).split("\n")[0].includes(reviewMarker));
-  const submitted = matching.at(-1);
+  const sizeReviewMarker = tooLargeMarker + " " + reviewMarker;
+  const started = Date.parse(input.started);
+  const correcting = action === "correct" && payload?.event === "REQUEST_CHANGES" ? input.corrects_id : undefined;
+  const history = await reviewState(task, pr, login, reviewMarker, started, correcting);
+  const {original, submitted} = history;
   if (action === "finish") {
     if (!submitted?.commit_id || !input.recap?.trim()) throw Error("Missing submitted review or recap");
-    const original = notice.body!.split("\n\n---\n\n<!-- lfx-review-agent:summary -->")[0];
+    if (markerText(submitted.body).split("\n")[0] === sizeReviewMarker && submitted.state !== "CHANGES_REQUESTED")
+      throw Error("GitHub did not record the size revocation as CHANGES_REQUESTED");
+    const original = notice.body!.split(summary)[0];
+    validateNotice(original, marker);
+    const recapPrefix = original + summary;
+    const body = recapPrefix + "\n" + input.recap;
+    const normalizedPrefix = markerText(recapPrefix);
+    const normalized = markerText(body);
+    if (!normalized.startsWith(normalizedPrefix) || normalized.slice(normalizedPrefix.length).includes("lfx-review-agent:"))
+      throw Error("Unexpected workflow marker in the recap");
     await task.tools.lfx_one_github_issues_update_comment({ ...target, comment_id: notice.id,
-      body: original + "\n\n---\n\n<!-- lfx-review-agent:summary -->\n" + input.recap });
+      body });
     try { await task.tools.lfx_one_github_issues_remove_label({ ...issue, name: label }); }
     catch (error) { if (!/\b404\b/.test(String(error))) warnings.push("Pending label removal failed"); }
     let needsReview = true;
@@ -120,30 +190,60 @@ async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
     }
     return { needsReview, warnings, comment_url: notice.html_url, review_url: submitted.html_url };
   }
+  const rawSizeBody = payload?.body.startsWith(tooLargeMarker + "\n");
+  const revokeForSize = payload?.event === "REQUEST_CHANGES" && (rawSizeBody ||
+    (action === "correct" && payload.body === original?.body && markerText(payload.body).split("\n")[0] === sizeReviewMarker));
   if (action === "correct") {
-    const original = matching[0];
+    const correctingSize = markerText(original?.body).split("\n")[0] === sizeReviewMarker;
+    const correctedBody = rawSizeBody ? payload?.body.replace(tooLargeMarker, sizeReviewMarker) : payload?.body;
     if (!original || original.id !== input.corrects_id || original.state !== "COMMENTED" ||
-        !payload || payload.event === "COMMENT" || payload.commit_id !== original.commit_id ||
-        payload.body !== original.body || payload.comments?.length || payload.body.includes("<!-- lfx-review-agent:approval-withheld -->"))
+        !payload || payload.event === "COMMENT" || payload.comments?.length ||
+        ((!revokeForSize || correctingSize) && (payload.commit_id !== original.commit_id || correctedBody !== original.body)) ||
+        markerText(original.body).includes("<!-- lfx-review-agent:approval-withheld -->"))
       throw Error("Correction requires the original commented review and its unchanged body and commit");
-    if (matching.length > 1) {
+    if (submitted && submitted.id !== original.id) {
       if (submitted?.state !== (payload.event === "APPROVE" ? "APPROVED" : "CHANGES_REQUESTED"))
         throw Error("Correction already attempted; verify the posted verdict");
-      return { status: "already_submitted", review: submitted };
+      return reviewResult("already_submitted", submitted, payload.event);
     }
-  } else if (submitted) return { status: "already_submitted", review: submitted };
+  } else if (submitted) return reviewResult("already_submitted", submitted, payload?.event);
   const current = await task.tools.lfx_one_github_pulls_get(pr);
-  const excluded = own.some(c => commentClass(c) === "excluded") || mine.some(r =>
-    r.submitted_at && Date.parse(r.submitted_at) >= Date.parse(input.started!) && markerText(r.body).includes("<!-- lfx-review-agent:excluded "));
-  const checked = JSON.stringify([current.state, current.head.sha, current.base, current.merged, current.additions,
-    current.deletions, current.changed_files, current.review_comments, excluded, mine.map(r=>[r.id,r.state])]);
+  const excluded = history.excluded || own.some(c => commentClass(c) === "excluded");
+  const sizeRevoked = !!history.sizeReview;
+  const reviewOnly = reviewOnlyRepo(target.owner, repo, task.env.REVIEW_ONLY_REPOS);
+  const snapshot = {state:current.state, merged:current.merged, head:{sha:current.head.sha},
+    base:{ref:current.base.ref, sha:current.base.sha}, additions:current.additions, deletions:current.deletions,
+    changed_files:current.changed_files, review_comments:current.review_comments};
+  const checked = JSON.stringify([snapshot, excluded, reviewOnly, sizeRevoked, history.live]);
   if (action === "check" || checked !== input.checked)
-    return { status: "checked", checked, pr: current, excluded, reviews: tail, comments: rows };
+    return {status:"checked", checked, pr:snapshot, excluded, reviewOnly, sizeRevoked,
+      sizeReviewUrl:history.sizeReview?.html_url, liveVerdict:history.live};
   if (!payload || current.state !== "open" || current.merged || excluded) throw Error("Closed, merged or excluded PR: do not submit");
-  if (!payload.body.split("\n")[0].includes(reviewMarker)) throw Error("Missing review-of marker");
+  if (payload.event === "APPROVE") {
+    if (reviewOnly) throw Error("Review-only repository: apply Step 5a.1 to withhold approval");
+    if (overSizeLimit(current) || sizeRevoked) throw Error("PR became too large: apply the Step 5c approval guard");
+  }
+  let body = payload.body;
+  if (revokeForSize || (action === "submit" && body.startsWith(tooLargeMarker))) {
+    if (!revokeForSize || payload.comments?.length ||
+        !overSizeLimit(current) || sizeRevoked || current.head.sha !== payload.commit_id)
+      throw Error("Recheck the gate A1 revocation against the current PR and reviews");
+    if (rawSizeBody) body = body.replace(tooLargeMarker, sizeReviewMarker);
+  }
+  if (!body.split("\n")[0].includes(reviewMarker)) throw Error("Missing review-of marker");
   if (current.head.sha !== payload.commit_id && (payload.event === "APPROVE" || payload.body.includes("<!-- lfx-review-agent:approval-withheld -->")))
     throw Error("New commits arrived; apply the moved-head rules before submitting");
-  return { status: "submitted", review: await task.tools.lfx_one_github_pulls_create_review({ ...pr, ...payload }) };
+  const posted = await task.tools.lfx_one_github_pulls_create_review({ ...pr, ...payload, body });
+  const complete = reviewMetadata.safeParse(posted);
+  if (complete.success && posted.html_url && posted.commit_id === payload.commit_id && posted.user?.login === login &&
+      markerText(posted.body).split("\n")[0].includes(reviewMarker))
+    return reviewResult("submitted", complete.data, payload.event);
+  if (posted.user?.login && posted.user.login !== login)
+    throw Error(`Unexpected review author: got ${posted.user.login}, expected ${login}`);
+  const reread = (await reviewState(task, pr, login, reviewMarker, started)).submitted;
+  if (!reread || reread.id === original?.id || (posted.id && reread.id !== posted.id))
+    throw Error("Review write could not be verified; recover with check before retrying");
+  return reviewResult("submitted", reread, payload.event);
 }
 
 async function run(input: z.infer<typeof inputSchema>, task: OpsTask) {

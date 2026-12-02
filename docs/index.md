@@ -15,6 +15,8 @@ reviews as the `lfx-one` GitHub account. It uses four components:
 - **The review operations agent** (`linux-foundation~lfx-review-operations`)
   claims the review, checks the current PR, submits the verdict and posts
   the recap written by the Native reviewer.
+  It enforces the review-only and size gates before writing an approval.
+  A post-claim size revocation carries the run's number for retry and recap.
 - **The `lfx-one-github` integration**: the GitHub REST operations the three
   agents may call, defined in `integration/lfx-one-github.openapi.yaml`
   and run with the `lfx-one` token.
@@ -63,9 +65,10 @@ flowchart LR
    a `prepared` object holding those reads and a scope hint. If a read
    fails, it passes the original event instead, and the reviewer applies
    every gate itself.
-5. The reviewer posts a start comment, reviews the change, submits one
-   formal review with inline comments, and appends a summary to the start
-   comment.
+5. The operations agent claims the start comment. The Native reviewer reads
+   the change and writes the findings, verdict and recap. The operations agent
+   rechecks GitHub, submits the formal review, and appends the recap to the
+   winning start comment.
 6. The controller then repairs any HTML-escaped markers in the review
    that run posted.
 
@@ -100,10 +103,10 @@ search in a row.
 | 2 | Derives the review cycle from its own earlier reviews. |
 | 3 | Decides between an initial review, a follow-up of the new commits, or no review. A push to a pull request with no review that was opened or marked ready recently starts the initial review. |
 | 3.2 | Checks the "Review exclusions" table. |
-| 3.5 | Posts the start comment, which shows the agent version. |
+| 3.5 | The operations agent posts the start comment and resolves concurrent claims. |
 | 4 | Reads the diff, the commits and the repository's rule files, and reviews them. |
-| 5 | Resolves the verdict and submits one formal review. |
-| 6 | Appends the summary to the start comment. |
+| 5 | The reviewer chooses the verdict. The operations agent checks current state, submits and verifies the review. |
+| 6 | The operations agent appends the reviewer’s recap to the winning start comment and updates the pending label. |
 | 7 | Returns a report to Guild (and to the controller). |
 
 **Gates (Step 1.5).** A0 stops on a pull request with an exclusion

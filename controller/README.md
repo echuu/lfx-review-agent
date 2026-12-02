@@ -1,6 +1,6 @@
 # Review controller
 
-The root remains the Native reviewer. Publish it as 0.1.35 before
+The root remains the Native reviewer. Publish it as 0.1.36 before
 deploying the controller, which calls that Native version.
 Install the controller, reviewer and operations agent in the same workspace
 with `REVIEWER_LOGIN` configured.
@@ -17,20 +17,35 @@ checks, review submission and recap update. Stage it with the controller's
 pinned dependencies and register it as a private TypeScript agent.
 
 ```bash
+(
+set -e
 ops=$(bash ./controller/stage-operations.sh)
+trap 'rm -rf -- "$ops"' EXIT
 (cd "$ops" && npm ci && npm run build)
 guild agent save linux-foundation~lfx-review-operations --path "$ops" \
   --create-if-missing --agent-type GUILD_TYPESCRIPT --no-bump --publish \
-  --version-number 0.1.0 -m "Review operations"
+  --version-number 0.1.1 -m "Review operations"
+)
 ```
 
-Install it alongside the Native reviewer and grant its workspace credential
-access to pulls_get, pulls_list_reviews, pulls_create_review,
-issues_list_comments, issues_create_comment, issues_update_comment,
-issues_add_labels and issues_remove_label. The Native reviewer no longer
-needs pulls_create_review; keep the old permission until rollback to the
-previous reviewer is no longer needed. Publish the Native reviewer from
-the repository root, then the controller. This directory has no
+Install the operations agent in the review workspace and grant it the existing
+GitHub credential as described in [Agent grants](../README.md#agent-grants).
+Set `CRED`, `WS` and `OPS_AGENT_ID` to the credential, workspace and operations
+agent UUIDs. Grant the eight operations before publishing the Native reviewer.
+
+```bash
+guild credentials policy create "$CRED" \
+  --decision ALLOW \
+  --operations pulls_get,pulls_list_reviews,pulls_create_review,issues_list_comments,issues_create_comment,issues_update_comment,issues_add_labels,issues_remove_label \
+  --workspaces "$WS" \
+  --agents "$OPS_AGENT_ID"
+```
+
+On a fresh install, only this agent needs `pulls_create_review`. During a
+migration, the previous Native reviewer also needs that permission for rollback,
+including on a replacement credential. See [Credential policy](../README.md#credential-policy).
+
+Publish the Native reviewer from the repository root. The controller has no
 `guild.json`, so name the agent, and pass
 `--no-bump`: for a TypeScript agent, `guild agent save` otherwise bumps the
 version in `package.json` before it uploads.

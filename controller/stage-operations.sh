@@ -3,20 +3,26 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 cd "$(dirname "$0")"
+ops_version=0.1.1
 stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
 cp review-operations.ts "$stage/agent.ts"
 cp metadata.ts preflight.ts tsconfig.json package{,-lock}.json "$stage/"
-cp README.md "$stage/"
+cp OPERATIONS.md "$stage/README.md"
 cd "$stage"
-node --input-type=module <<'JS'
+node --input-type=module - "$ops_version" <<'JS'
 import fs from "node:fs";
 for (const path of ["package.json", "package-lock.json"]) {
   const pkg = JSON.parse(fs.readFileSync(path));
-  const identity = {name:"@guildai/linux-foundation~lfx-review-operations", version:"0.1.0"};
+  const identity = {name:"@guildai/linux-foundation~lfx-review-operations", version:process.argv[2]};
   Object.assign(pkg, identity);
   if (pkg.packages) Object.assign(pkg.packages[""], identity);
-  if (pkg.scripts) delete pkg.scripts.test;
+  if (pkg.scripts) {
+    pkg.description = "GitHub review claims, submission, verification and recap for the LFX review agent.";
+    delete pkg.scripts.test;
+  }
   fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
 }
 JS
+trap - EXIT
 echo "$stage"

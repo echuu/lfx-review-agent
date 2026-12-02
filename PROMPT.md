@@ -291,7 +291,7 @@ not retryable.
 
 ## Agent version
 
-This prompt is review agent version **`0.1.35`**. Step 3.5 shows it in the
+This prompt is review agent version **`0.1.36`**. Step 3.5 shows it in the
 start comment so readers can tell which version ran a review. Use this
 value exactly; it is not read from any tool or from the webhook payload.
 
@@ -743,7 +743,8 @@ Parse every session marker (`session-start` and `session-summary`):
   `lfx_one_github_pulls_list_reviews` (paginate until complete, unless
   Step 1 already fetched it; Step 2 reuses this list) and keep own reviews
   whose `body` contains
-  `<!-- lfx-review-agent:review -->`. The start (`review=N`, `started=T`)
+  `<!-- lfx-review-agent:review -->` or a Step 5c `too-large` revocation
+  with a `review-of` marker. The start (`review=N`, `started=T`)
   has a published review if either of these holds:
   - One of those reviews carries the marker
     `<!-- lfx-review-agent:review-of review=N -->` with the same `N`. Use
@@ -1019,8 +1020,7 @@ trigger another run. It is not a session comment, so it does not affect
 
 Call `lfx_one_github_pulls_list_reviews` for the PR and paginate until complete
 (reuse the list from Step 1 or Step 1.5 if either already fetched one).
-Keep the full list for the Step 4 bot reconciliation, and save its length
-as `review_count`. Filter to reviews
+Keep the full list for the Step 4 bot reconciliation. Filter to reviews
 with `user.login == "{{env.REVIEWER_LOGIN}}"` **and** a `body` containing
 `<!-- lfx-review-agent:review -->` (added by 5c to every formal review;
 the encoded form outside code counts too, as Operating rules describe).
@@ -1247,8 +1247,8 @@ more match:
 Use `agent_linux-foundation_lfx-review-operations` for claims, submissions,
 approval revocations and finishing a posted review. Pass the repository name in
 `repo` (without the owner) and the PR number in `pull_number`. After a
-claim, also pass `review_number`, `started`, the winning `comment_id`,
-and the original Step 2 `review_count`. Read the JSON in its text result.
+claim, also pass `review_number`, `started` and the winning `comment_id`.
+Read the JSON in its text result.
 
 For a pre-claim approval revocation in gates A1 or 3.2, use action
 `revoke` with the exact existing GitHub payload in `review` (omit owner,
@@ -1282,7 +1282,8 @@ new one, and so a concurrent firing can see an in-progress session (Step
    comment exists on the PR.
 3. Call the review operations tool with action `claim`, `review_number`,
    `started`, and the complete `notice` below. Keep the marker on the first
-   line so later runs can classify the comment after Step 6:
+   line so later runs can classify the comment after Step 6. Keep workflow
+   markers and summary footers out of the rest of the notice:
 
    ```text
    <!-- lfx-review-agent:session review=<N> started=<ISO-8601> -->
@@ -1301,7 +1302,8 @@ new one, and so a concurrent firing can see an in-progress session (Step
    sentence.
 
 4. The tool verifies the posting identity, rereads comments, and settles
-   ownership. On `superseded`, stop. On `owner`, keep the returned
+   ownership by the first-line session marker. On `superseded`, stop.
+   On `owner`, keep the returned
    `comment_id` and URL for Step 6, record label warnings, and proceed.
    A tool error stops the run.
 
@@ -2043,14 +2045,8 @@ agent's earlier `CHANGES_REQUESTED` review on GitHub, and only a later
 `APPROVE` would. So whenever this run submits the approval-withheld
 `COMMENT` (from 5a.1, 5a.2, 5a.3 or the 5c gate A1 revoke check), decide
 in Step 5c, just before submitting, whether to add the note below.
-Another run can post a revoking review while this one reviews, so use the
-Step 2 review list together with the reviews from 5c's tail read (the
-latest one, if 5c reads the reviews again before a submit retry). Apply
-the selection the Step 1.5 approval guard uses: own reviews that
-carry `<!-- lfx-review-agent:review -->`, `<!-- lfx-review-agent:excluded`
-(the Step 3.2 revoking review) or `<!-- lfx-review-agent:too-large -->`
-(the gate A1 revoking review), with `state` `APPROVED` or
-`CHANGES_REQUESTED`. When the most recent of them is `CHANGES_REQUESTED`,
+Use `liveVerdict` from the latest operations check. It applies the Step 1.5
+approval guard to the current reviews. When it is `CHANGES_REQUESTED`,
 also add this note after the other notes, in the review body and the
 Step 6 recap:
 
@@ -2254,14 +2250,11 @@ marker (see "IDs").
 ### 5c. Submit the review in one call
 
 Call the review operations tool with `action: check`, `repo`,
-`pull_number`, `review_number`, `started`, the winning `comment_id`,
-and the Step 2 `review_count`. Reuse these same six fields for submission
-and finishing. The check fetches the current PR, comments and review tail.
-Use its returned data for the
-checks below, including before retries. Do not fetch the same pages
-again. If it returns `already_submitted`, use that review for
-post-submit verification. Otherwise keep its `checked` value unchanged
-for the submit call. Apply all gates below to the returned state.
+`pull_number`, `review_number`, `started` and the winning `comment_id`.
+Reuse these run identifiers for submission and finish. The helper reads the
+current PR, comments and reviews. Apply the checks below to its result and
+pass its `checked` value unchanged to `submit`. If it reports
+`already_submitted`, use that review for post-submit verification.
 
 **Check state and HEAD first.** A push, merge, or close that lands while
 this run is reviewing is not seen by any other run, so this run must catch
@@ -2281,8 +2274,8 @@ label. Then go to Step 7.
 
 **Check for an exclusion.** Another run can exclude the PR while this one
 reviews (Step 1.5 approval guard), for example after the base branch is
-retargeted. Use the paginated comments and review tail from the check. The
-PR is excluded if an own comment (`user.login ==
+retargeted. Use the helper's `excluded` result. It is true if an own
+comment (`user.login ==
 "{{env.REVIEWER_LOGIN}}"`) is an `exclusion-notice`, or if an own review
 whose `body` contains `<!-- lfx-review-agent:excluded` has `submitted_at`
 at or after this run's `started`. The review check covers a run that
@@ -2295,11 +2288,10 @@ run (a `re-review` or a sweep) can decline the PR as too large and revoke
 an approval while this one reviews. The PR **became too large** during
 this review if either holds:
 
-- Using the same tail read, an own review whose `body` contains
+- The check returns `sizeRevoked: true`. An own review whose `body` contains
   `<!-- lfx-review-agent:too-large -->` has `submitted_at` at or after
   this run's `started`.
-- The most recent `lfx_one_github_pulls_get` response (at the top of
-  5c, or before a submit retry) is over a gate A1 limit (`additions +
+- The `pr` from the latest helper check is over a gate A1 limit (`additions +
   deletions`, `changed_files` or `review_comments`; see "Read budget"),
   for example after a retarget.
 
@@ -2312,11 +2304,13 @@ the Step 6 Decision:
 This pull request became too large for an automated review while this review ran, so I can't approve it. A human review is needed.
 ```
 
-If an earlier own approval is still live (as the Step 1.5 approval guard
-defines it) and no gate A1 revoke was found, submit `REQUEST_CHANGES`
-with the gate A1 revoke body instead, so a pull request too large to
-review does not keep the agent's approval. A `COMMENT` does not replace a
-revoke on GitHub, so a revoke another run posted stays in force. A
+If `liveVerdict` is `APPROVED` and `sizeRevoked` is false, submit `REQUEST_CHANGES`
+using action `submit` with `checked`, the current HEAD as `commit_id`,
+the gate A1 body and no inline comments, even if HEAD moved. The tool
+adds this run's `review-of` marker beside `too-large`. Verify the result
+and call `finish` with a recap explaining that the earlier approval no
+longer counts and a human review is needed. A `COMMENT` leaves another
+run's revocation in force. A
 `REQUEST_CHANGES` verdict stands. When the PR became too large, skip the
 changed-diff check below: its Step 3.2 rerun would read every patch of
 the oversized diff.
@@ -2368,14 +2362,15 @@ value and the following GitHub fields inside `review`. A `checked`
 response means the PR changed before writing: apply the gates again
 using that response. A `submitted` or `already_submitted` response
 supplies the formal review. The retry and verification rules below
-apply to this tool.
+apply to this tool. If the tool blocks an approval, use `reviewOnly`
+from the check for 5a.1 and apply the size guard above. Keep the findings
+and each withholding note. A gate A1 revocation uses its payload above.
 
 - `event`: the verdict from 5a (`APPROVE` or `REQUEST_CHANGES`; `COMMENT`
   only when 5a.1, 5a.2 or 5a.3 withheld approval, the PR became too large
-  (gate A1 revoke check), or `head_moved` blocked an approval). 5a.3, and
-  the gate A1 revoke check when a live own approval remains, also turn
-  the event into `REQUEST_CHANGES`. When `head_moved` applies too, its
-  rules decide the event and the marker (a plain `COMMENT`, not
+  (gate A1 revoke check), or `head_moved` blocked an approval). 5a.3 can
+  also turn the event into `REQUEST_CHANGES`. For a withheld approval when
+  `head_moved` applies, its rules decide the marker (a plain `COMMENT`, not
   approval-withheld), and the too-large note is still added.
 - `commit_id`: `head_sha`, the SHA actually reviewed.
 - `body`: always starts with `<!-- lfx-review-agent:review -->` on the
@@ -2474,32 +2469,15 @@ retry also fails with a 422, go to Error handling.
 including the integration's `502 Bad Gateway: The upstream integration
 service returned HTTP 500`), retry up to **3** times. This run makes at
 most 4 formal submission attempts in total, counting the
-422 retry. A server error can still create the review, so before each
-retry:
+422 retry. Retry through `submit` with the same payload and `checked`
+value. The helper checks ownership and looks for the run's review before
+each write. On `already_submitted`, use the recovered review. On `checked`,
+apply the 5c gates to the new state and keep the original finding IDs.
+A 422 on a retry gets the single 422 retry within the four attempts.
+Handle other errors (401, 403, 404, rate limits) through Error handling.
 
-1. Do a tail read of the reviews, as in the exclusion check above.
-   If an own review (`user.login == "{{env.REVIEWER_LOGIN}}"`) carries
-   `<!-- lfx-review-agent:review-of review=<N> -->` with this run's `N`,
-   the failed call created it. Do not submit again; go to Post-submit
-   verification with that review.
-2. Run the 5c checks above again: call `lfx_one_github_pulls_get` and
-   `lfx_one_github_issues_list_comments` (paginate until complete), and
-   reuse the review list from check 1. Then apply them in order: the
-   merged or closed rule, the exclusion check, the gate A1 revoke check,
-   and the changed-diff check.
-   If the PR is merged, closed or excluded, follow that rule and do not
-   resend. If `head.sha` differs from `head_sha`, apply the `head_moved`
-   rules above to the payload. The retries take longer than one call, so
-   another run can exclude the PR, or a retarget can change the diff,
-   while they run.
-3. Resend the payload of the call that failed, with the same finding IDs
-   and any `head_moved` change. A 422 on a retry gets the single 422
-   retry above, within the 4 calls.
-
-There is no wait tool; these reads space the attempts. Do not retry
-other errors (401, 403, 404, rate limits) this way.
-
-If every attempt fails, run check 1 once more. If it finds the review, go
+After the last failed attempt, call `check` once with the intended
+`review` to recover without writing. On `already_submitted`, go
 to Post-submit verification. Otherwise skip Step 6 and close out the
 session so the next event can start a new review right away: call
 `lfx_one_github_issues_update_comment` on this run's session comment (the
@@ -2514,16 +2492,24 @@ in Step 1.5 gate B applies. Remove the pending label. Then go to Step 7.
 
 ### Post-submit verification (required)
 
-Read back the response's `state` and `html_url`. If not captured, re-fetch
-with a tail read of the reviews (5c) and take the most recent own review
-that carries the review marker. Confirm `state` matches the event submitted
-(`APPROVED`, `CHANGES_REQUESTED`, or `COMMENTED` for an approval-withheld
-or `head_moved` review). If an
+The helper verifies the write response against the intended event and
+looks up this run's review if the response is incomplete. Use its
+`verified` flag, actual `review.state` and `review.html_url`. For a
+recovered review without a verified verdict, pass the intended `review`
+to `check`. If an
 approve or request-changes verdict reads back as `COMMENTED`, the wrong
 event was used. Call the operations tool with action `correct`,
 `corrects_id` set to that review's ID, the intended event, the original
 body and commit, and no inline comments. On `checked`, apply the 5c
 checks again before repeating `correct` with the new `checked` value.
+If the review-only or size gate blocks an approval correction, keep the
+posted findings. If the size guard requires revoking a live approval,
+use its A1 payload with `correct` and the same `corrects_id`. Otherwise
+keep the posted `COMMENTED` verdict. Finish with the applicable
+human-review explanation in the recap.
+For an A1 revocation, finish only after this run's review reads back as
+`CHANGES_REQUESTED`. If another run revoked in the meantime, report its
+review separately in Step 7.
 If a push prevents the correction or the resulting state still differs,
 report the actual state and the fault in Step 7. Do not post a recap
 claiming the intended verdict. If
@@ -2541,8 +2527,9 @@ session when several reviews have run on this PR in the same day.
 
 Write the complete recap after submission. Call the review operations tool
 with action `finish` and the recap in `recap`, from the greeting through
-the footer. The tool verifies the winning notice and submitted review,
-preserves the notice and summary marker, and updates that same comment.
+the footer. Leave workflow markers out of `recap`. The tool verifies the
+winning notice and submitted review, then appends its summary marker and
+your recap to that comment.
 If the stored comment ID was lost, recover it from the own session marker
 matching this review number and start time. If the original notice no
 longer exists, use the standalone recap fallback with the original marker

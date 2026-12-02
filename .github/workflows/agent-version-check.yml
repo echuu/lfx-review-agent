@@ -19,7 +19,7 @@ jobs:
     name: Agent Version Check
     runs-on: ubuntu-latest
     steps:
-      - name: Require a version bump when PROMPT.md or guild.yaml changes
+      - name: Check reviewer and operations agent versions
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -34,6 +34,35 @@ jobs:
           # list the old path in previous_filename.
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
+          ops_changed=false
+          if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|tsconfig\.json|package(-lock)?\.json)' <<< "$files"; then
+            ops_changed=true
+          fi
+          if "$ops_changed" || grep -qx 'guild.yaml' <<< "$files"; then
+            ops_pin() {
+              local manifest
+              manifest=$(gh api "repos/$1/contents/guild.yaml?ref=$2" \
+                -H "Accept: application/vnd.github.raw") || return 1
+              ruby -ryaml -e '
+                pins = Array(YAML.safe_load(STDIN.read)["sub_agents"]).select { |a| a["name"] == "linux-foundation~lfx-review-operations" }
+                abort "Duplicate operations agent pin" if pins.size > 1
+                puts pins.first&.fetch("version")
+              ' <<< "$manifest"
+            }
+            base_ops=$(ops_pin "$REPO" "$BASE_SHA")
+            head_ops=$(ops_pin "$HEAD_REPO" "$HEAD_SHA")
+            stage=$(gh api "repos/$HEAD_REPO/contents/controller/stage-operations.sh?ref=$HEAD_SHA" \
+              -H "Accept: application/vnd.github.raw")
+            staged=$(sed -nE 's/^ops_version=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' <<< "$stage")
+            if [[ ! "$head_ops" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$head_ops" != "$staged" ]]; then
+              echo "::error::The operations version in guild.yaml must match ops_version in controller/stage-operations.sh."
+              exit 1
+            fi
+            if "$ops_changed" && [[ -n "$base_ops" ]] && ! printf '%s\n%s\n' "$base_ops" "$head_ops" | sort -V -C -u; then
+              echo "::error::Bump the operations version above $base_ops for changes to the staged agent."
+              exit 1
+            fi
+          fi
           if ! grep -qxE 'PROMPT\.md|guild\.yaml' <<< "$files"; then
             echo "PROMPT.md and guild.yaml are unchanged; no bump needed."
             exit 0

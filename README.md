@@ -301,9 +301,11 @@ manual update must include `repo` as well as the filter keys.
 
 ## Credential policy
 
-A new credential starts with an allow-all policy. Create a policy that
-allows only the operations in `guild.yaml`, scoped to this agent and
-workspace, then delete the allow-all policy so anything unmatched is denied.
+**Fresh install.** A new credential starts with an allow-all policy.
+Create separate workspace-scoped policies for the Native reviewer, controller
+and operations agent before removing allow-all. The command below grants the
+Native reviewer the operations in `guild.yaml`. Only the operations agent needs
+`pulls_create_review` on a fresh install.
 With allow-all gone, merge, push, and delete operations are refused by
 default. Operation names are the bare names below, without the
 `lfx_one_github_` tool prefix. Add explicit `DENY` policies only after
@@ -317,11 +319,13 @@ guild credentials policy create "$CRED" \
   --decision ALLOW \
   --operations pulls_get,pulls_list_files,pulls_list_commits,pulls_list_reviews,pulls_list_review_comments,issues_list_comments,issues_create_comment,issues_update_comment,issues_create_reaction,repos_compare_commits,repos_get_content,git_get_tree,users_get_by_username,repos_get_branch,repos_get_branch_rules,checks_list_for_ref,repos_get_combined_status,search_issues,issues_add_labels,issues_remove_label \
   --workspaces <workspace-uuid> \
-  --agents <agent-uuid>
-
-guild credentials policy list "$CRED"
-guild credentials policy delete <allow-all-policy-id>
+  --agents <native-reviewer-uuid>
 ```
+
+**Migration.** Add the operations agent's policy and workspace credential
+grant before switching reviewers. Keep the existing Native reviewer's
+`pulls_create_review` permission while rollback to that version is supported.
+After the rollback window, use the fresh-install Native policy above.
 
 There is no command to update a policy. To allow a new operation on an
 existing credential, create another `ALLOW` policy with only the new
@@ -356,10 +360,26 @@ path broke Guild's operation generation (1.0.6), so 1.0.7 keeps the
 `{name}` parameter.
 
 `--workspaces` takes a UUID or `<owner>~<name>`, not a bare workspace name.
-The controller has its own three `ALLOW` policies on the same credential;
-`controller/README.md` lists their operations. Create an additional
-`ALLOW` policy scoped to the operations agent and workspace for the eight
-operations listed under Publishing in `controller/README.md`.
+The controller's operations are listed under
+[Pilot replacement and rollback](controller/README.md#pilot-replacement-and-rollback).
+On the same credential, set `WS` to the workspace UUID and `OPS_AGENT_ID` to
+the operations agent UUID, then grant its eight GitHub operations:
+
+```bash
+guild credentials policy create "$CRED" \
+  --decision ALLOW \
+  --operations pulls_get,pulls_list_reviews,pulls_create_review,issues_list_comments,issues_create_comment,issues_update_comment,issues_add_labels,issues_remove_label \
+  --workspaces "$WS" \
+  --agents "$OPS_AGENT_ID"
+```
+
+After checking all three agents' scoped policies, remove the new credential's
+allow-all policy:
+
+```bash
+guild credentials policy list "$CRED"
+guild credentials policy delete <allow-all-policy-id>
+```
 
 If the credential is deleted and reconnected, its policies are gone and this
 step must be repeated for the new credential ID. A session that cannot
@@ -399,8 +419,10 @@ change the token on an existing credential, so a replacement is:
 2. Connect the new token with `guild integration connect
    linux-foundation~lfx-one-github --owner linux-foundation`. Leave out
    `--token` so the token is read from a hidden prompt.
-3. Recreate the agent-scoped policies on the new credential ID, then delete its
-   allow-all policy.
+3. Restore the recorded agent- and workspace-scoped policies on the new
+   credential ID. During the rollback window this includes
+   `pulls_create_review` for both the previous Native reviewer and the
+   operations agent. Verify the policies, then delete the new allow-all policy.
 4. Grant the new credential to all three agents (Agent grants above).
 5. Check that the next session reads GitHub.
 
