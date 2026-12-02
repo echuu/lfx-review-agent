@@ -35,12 +35,16 @@ jobs:
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
           ops_changed=false
-          if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|tsconfig\.json)' <<< "$files"; then
+          if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|OPERATIONS\.md|tsconfig\.json)' <<< "$files"; then
             ops_changed=true
           fi
           package_inputs() {
             gh api "repos/$1/contents/$3?ref=$2" -H "Accept: application/vnd.github.raw" |
-              jq -cS 'del(.name, .version, .packages[""].name, .packages[""].version)'
+              jq -ecS 'del(.name, .version, .packages[""].name, .packages[""].version)
+                | if .scripts then del(.scripts.test, .description) else . end' || {
+                  echo "::error file=$3::Could not read package inputs at $2 in $1." >&2
+                  return 1
+                }
           }
           for path in controller/package.json controller/package-lock.json; do
             if ! "$ops_changed" && grep -Fxq "$path" <<< "$files"; then

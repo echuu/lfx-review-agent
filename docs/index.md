@@ -15,7 +15,8 @@ reviews as the `lfx-one` GitHub account. It uses four components:
 - **The review operations agent** (`linux-foundation~lfx-review-operations`)
   claims the review, checks the current PR, submits the verdict and posts
   the recap written by the Native reviewer.
-  It enforces the review-only and size gates before writing an approval.
+  Before approving, it checks the author’s organization membership, the
+  repository’s review-only setting and the PR size limits.
   A post-claim size revocation carries the run's number for retry and recap.
 - **The `lfx-one-github` integration**: the GitHub REST operations the three
   agents may call, defined in `integration/lfx-one-github.openapi.yaml`

@@ -291,7 +291,7 @@ not retryable.
 
 ## Agent version
 
-This prompt is review agent version **`0.1.36`**. Step 3.5 shows it in the
+This prompt is review agent version **`0.1.37`**. Step 3.5 shows it in the
 start comment so readers can tell which version ran a review. Use this
 value exactly; it is not read from any tool or from the webhook payload.
 
@@ -2507,9 +2507,10 @@ posted findings. If the size guard requires revoking a live approval,
 use its A1 payload with `correct` and the same `corrects_id`. Otherwise
 keep the posted `COMMENTED` verdict. Finish with the applicable
 human-review explanation in the recap.
-For an A1 revocation, finish only after this run's review reads back as
-`CHANGES_REQUESTED`. If another run revoked in the meantime, report its
-review separately in Step 7.
+For an A1 revocation recorded as `COMMENTED`, if another run already
+revoked approval, use `finish` with a recap that credits the other run
+and links its revocation. Report that review in Step 7. Otherwise verify
+this run's `CHANGES_REQUESTED` before finishing.
 If a push prevents the correction or the resulting state still differs,
 report the actual state and the fault in Step 7. Do not post a recap
 claiming the intended verdict. If

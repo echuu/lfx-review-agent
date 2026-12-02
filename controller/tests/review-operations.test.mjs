@@ -14,14 +14,14 @@ function sandbox(env = {}) {
   const paged = rows => async ({page, per_page}) => rows.slice((page - 1) * per_page, page * per_page);
   const tools = {
     lfx_one_github_pulls_get: async () => pr, lfx_one_github_issues_list_comments: paged(comments), lfx_one_github_pulls_list_reviews: paged(reviews),
-    lfx_one_github_issues_create_comment: async ({body}) => { const row={id:comments.length+1, user, body}; comments.push(row); return row; },
+    lfx_one_github_issues_create_comment: async ({body}) => { const row={id:comments.length+1, user, body, created_at:started}; comments.push(row); return row; },
     lfx_one_github_issues_update_comment: async ({comment_id,body}) => { comments.find(c=>c.id===comment_id).body=body; },
     lfx_one_github_issues_add_labels: async () => labels.add("pending"), lfx_one_github_issues_remove_label: async () => labels.delete("pending"),
     lfx_one_github_pulls_create_review: async (r) => { const state = {APPROVE:"APPROVED", COMMENT:"COMMENTED", REQUEST_CHANGES:"CHANGES_REQUESTED"}[r.event];
       const row={...r,user,state,id:reviews.length+1,html_url:"/reviews/" + (reviews.length+1)}; reviews.push(row);return row; },
   };
   async function call(action,args={}) {
-    const input={repo:"example",pull_number:5,review_number:1,started,comment_id:1,review_count:0,action,...args};
+    const input={repo:"example",pull_number:5,review_number:1,started,comment_id:1,action,...args};
     const task={tools,env:{REVIEWER_LOGIN:user.login, ...env}};
     let machine=agent.getStateMachine();
     let result=machine.step({type:"start",input:[agent.inputSchema.parse(input),task]});
@@ -314,14 +314,16 @@ for (const [description, stamped, correctedState, otherRun] of [
     const recap = "The earlier approval no longer counts. A human review is needed.";
     await assert.rejects(call("finish", {recap}), /CHANGES_REQUESTED/);
     assert.equal(comments[0].body, notice);
-    if (otherRun) reviews.push({id:3, user, state:"CHANGES_REQUESTED", body:revocation, submitted_at:started});
+    if (otherRun) reviews.push({id:3, user, state:"CHANGES_REQUESTED", body:revocation, submitted_at:started, html_url:"/reviews/3"});
     state = correctedState;
     const args = {corrects_id:first.review.id, review:{...review, body:stamped ? first.review.body : review.body}};
     const check = await call("correct", args);
     assert.equal(check.sizeRevoked, otherRun);
     if (otherRun) {
+      assert.equal(check.sizeReviewUrl, "/reviews/3");
       await assert.rejects(call("correct", {...args, checked:check.checked}), /Recheck/);
-      await assert.rejects(call("finish", {recap}), /CHANGES_REQUESTED/);
+      assert.equal((await call("finish", {recap})).review_url, "/reviews/3");
+      assert.ok(comments[0].body.endsWith(recap));
     } else {
       const corrected = await call("correct", {...args, checked:check.checked});
       assert.equal(reviews.at(-1).body, first.review.body);
@@ -493,4 +495,51 @@ test("the helper verifies a complete write directly and rereads an incomplete re
     assert.equal(reads, incomplete ? 2 : 1);
     assert.equal(reviews.length, 1);
   }
+});
+
+test("submit and correct require current GitHub membership for approval", async () => {
+  for (const action of ["submit", "correct"]) {
+    const {call, pr, reviews} = sandbox();
+    await call("claim", {notice});
+    const review = {event:"APPROVE", body, commit_id:"old"};
+    if (action === "correct") reviews.push({id:8, user, ...review, state:"COMMENTED"});
+    const args = {review, corrects_id:8};
+    let check = await call(action, args);
+    for (const association of ["CONTRIBUTOR", undefined]) {
+      pr.author_association = association;
+      check = await call(action, {...args, checked:check.checked});
+      assert.equal(check.status, "checked");
+      await assert.rejects(call(action, {...args, checked:check.checked}), /organization member/);
+    }
+    assert.equal(reviews.length, action === "correct" ? 1 : 0);
+    pr.author_association = "OWNER";
+    check = await call(action, args);
+    assert.equal((await call(action, {...args, checked:check.checked})).review.state, "APPROVED");
+  }
+});
+
+test("GitHub notice time bounds the history check and a future claim cannot post", async () => {
+  const {call, comments, reviews} = sandbox();
+  const future = "2099-01-01T00:00:00Z";
+  await assert.rejects(call("claim", {started:future, notice:notice.replace(started, future)}), /future/);
+  assert.equal(comments.length, 0);
+  const later = "2026-11-30T12:00:30Z";
+  await call("claim", {started:later, notice:notice.replace(started, later)});
+  reviews.push({id:2, user, body:"<!-- lfx-review-agent:excluded rule=test -->", state:"CHANGES_REQUESTED", submitted_at:started});
+  assert.equal((await call("check", {started:later})).excluded, true);
+});
+
+test("escaped markers round-trip and a fenced header cannot be submitted", async () => {
+  const {call, reviews, pr} = sandbox();
+  await call("claim", {notice});
+  pr.head.sha = "new";
+  const {checked} = await call("check");
+  const escaped = body.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const send = text => call("submit", {checked, review:{event:"COMMENT", body:text, commit_id:"old"}});
+  await assert.rejects(send(escaped + "\n&lt;!-- lfx-review-agent:approval-withheld --&gt;"), /New commits/);
+  await assert.rejects(send("```" + body), /Missing review-of/);
+  assert.equal(reviews.length, 0);
+  await send(escaped);
+  assert.equal(reviews[0].body, body);
+  assert.equal((await send(escaped)).status, "already_submitted");
 });

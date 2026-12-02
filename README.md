@@ -794,6 +794,9 @@ Run these on a throwaway PR before enabling triggers on a real repository.
     fix and confirm the passing `COMMENT` adds the note asking a
     maintainer to dismiss the earlier review. Remove the repository from
     the variable, push another commit, and confirm an approval.
+    In a hosted test workspace, inspect the operations agent's `check`
+    result. Confirm it returns `reviewOnly: true` for the listed repo and
+    `false` after restoring the setting to `none`.
 50. Sweep, search rotation: with more than 30 repositories in `repos`
     (`G` groups), read the reports of `G` consecutive sweeps that ran the
     never-reviewed searches (a report that says `not run (3 pending

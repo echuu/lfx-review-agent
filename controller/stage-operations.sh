@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 cd "$(dirname "$0")"
-ops_version=0.1.1
+ops_version=0.1.2
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cp review-operations.ts "$stage/agent.ts"
