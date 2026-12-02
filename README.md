@@ -676,9 +676,9 @@ Run these on a throwaway PR before enabling triggers on a real repository.
     `lfx-review-agent:stalled` notice and removes the label. Put the label
     back and confirm the next sweep posts no second notice. Push within 5
     minutes of the notice and confirm a review starts (no debounce).
-22. Tail read: on a PR with more than 10 reviews, confirm the Step 5c
-    `pulls_list_reviews` calls use `per_page: 10` from page
-    `floor(review_count / 10) + 1`, not page 1.
+22. Review paging: on a PR with more than 100 reviews, confirm the
+    operations agent calls `pulls_list_reviews` from page 1 with
+    `per_page: 100` until a page returns fewer than 100 reviews.
 23. Too large: on a test PR over 20,000 changed lines, push a commit.
     Confirm one `lfx-review-agent:too-large` notice, no start comment and
     no review, and no second notice on the next push. Shrink the PR under

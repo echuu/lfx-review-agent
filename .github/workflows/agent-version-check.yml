@@ -35,9 +35,22 @@ jobs:
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
           ops_changed=false
-          if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|tsconfig\.json|package(-lock)?\.json)' <<< "$files"; then
+          if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|tsconfig\.json)' <<< "$files"; then
             ops_changed=true
           fi
+          package_inputs() {
+            gh api "repos/$1/contents/$3?ref=$2" -H "Accept: application/vnd.github.raw" |
+              jq -cS 'del(.name, .version, .packages[""].name, .packages[""].version)'
+          }
+          for path in controller/package.json controller/package-lock.json; do
+            if ! "$ops_changed" && grep -Fxq "$path" <<< "$files"; then
+              before=$(package_inputs "$REPO" "$BASE_SHA" "$path")
+              after=$(package_inputs "$HEAD_REPO" "$HEAD_SHA" "$path")
+              if [[ "$before" != "$after" ]]; then
+                ops_changed=true
+              fi
+            fi
+          done
           if "$ops_changed" || grep -qx 'guild.yaml' <<< "$files"; then
             ops_pin() {
               local manifest
