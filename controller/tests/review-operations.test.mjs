@@ -543,3 +543,29 @@ test("escaped markers round-trip and a fenced header cannot be submitted", async
   assert.equal(reviews[0].body, body);
   assert.equal((await send(escaped)).status, "already_submitted");
 });
+
+test("correct posts a literal review for a legacy escaped original", async () => {
+  const {call, reviews} = sandbox();
+  await call("claim", {notice});
+  reviews.push({id:1, user, state:"COMMENTED", commit_id:"old",
+    body:body.replaceAll("<", "&lt;").replaceAll(">", "&gt;")});
+  const args = {corrects_id:1, review:{event:"REQUEST_CHANGES", commit_id:"old", body}};
+  const {checked} = await call("correct", args);
+  await call("correct", {...args, checked});
+  assert.equal(reviews.length, 2);
+  assert.equal(reviews[1].state, "CHANGES_REQUESTED");
+  assert.equal(reviews[1].body, body);
+});
+
+test("claim allows one minute of clock skew", async t => {
+  const now = Date.parse(started);
+  t.mock.method(Date, "now", () => now);
+  for (const seconds of [30, 60, 90]) {
+    const {call, comments} = sandbox();
+    const time = new Date(now + seconds * 1000).toISOString();
+    const claim = call("claim", {started:time, notice:notice.replace(started, time)});
+    if (seconds <= 60) assert.equal((await claim).status, "owner");
+    else await assert.rejects(claim, /Review start is in the future/);
+    assert.equal(comments.length, seconds <= 60 ? 1 : 0);
+  }
+});

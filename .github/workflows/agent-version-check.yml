@@ -34,6 +34,7 @@ jobs:
           # list the old path in previous_filename.
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
+          # Keep the watched files and package fields in sync with controller/stage-operations.sh.
           ops_changed=false
           if grep -qxE 'controller/(review-operations\.ts|metadata\.ts|preflight\.ts|stage-operations\.sh|OPERATIONS\.md|tsconfig\.json)' <<< "$files"; then
             ops_changed=true

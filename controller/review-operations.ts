@@ -132,6 +132,7 @@ async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
   const marker = prefix + input.started + " -->";
   if (action === "claim") {
     if (input.notice?.split("\n")[0] !== marker) throw Error("Incorrect start notice marker");
+    // Allow one minute of skew between GitHub and the operations runtime.
     if (Date.parse(input.started) > Date.now() + 60_000) throw Error("Review start is in the future");
     validateNotice(input.notice, marker);
     const posted = await task.tools.lfx_one_github_issues_create_comment({ ...issue, body: input.notice });
@@ -164,6 +165,7 @@ async function operate(input: z.infer<typeof inputSchema>, task: OpsTask) {
   const reviewMarker = `<!-- lfx-review-agent:review-of review=${input.review_number} -->`;
   const sizeReviewMarker = tooLargeMarker + " " + reviewMarker;
   const noticeTime = Date.parse(notice.created_at ?? "");
+  // Without a GitHub timestamp, include all history so earlier revocations and exclusions remain visible.
   const started = Math.min(Date.parse(input.started), Number.isFinite(noticeTime) ? noticeTime : 0);
   const correcting = action === "correct" && payload?.event === "REQUEST_CHANGES" ? input.corrects_id : undefined;
   const history = await reviewState(task, pr, login, reviewMarker, started, correcting);

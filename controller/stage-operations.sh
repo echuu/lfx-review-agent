@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 ops_version=0.1.2
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
+# Keep staged files and package rewrites in sync with .github/workflows/agent-version-check.yml.
 cp review-operations.ts "$stage/agent.ts"
 cp metadata.ts preflight.ts tsconfig.json package{,-lock}.json "$stage/"
 cp OPERATIONS.md "$stage/README.md"
