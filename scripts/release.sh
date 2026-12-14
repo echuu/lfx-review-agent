@@ -25,7 +25,7 @@ workspace=$owner~lfx-reviews
 integration=$owner~lfx-one-github
 # Guild's TypeScript runtime supplies zod, and its build rejects a lockfile
 # with another version (CLAUDE.md, "Editing controller/").
-runtime_zod=4.3.6
+runtime_zod=4.6.7
 message="Release ${RELEASE_TAG:-$(git describe --tags --always)}"
 
 fail() { echo "::error::$*" >&2; exit 1; }
